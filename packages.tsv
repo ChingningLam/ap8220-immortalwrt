@@ -1,0 +1,14 @@
+pkg_name	repo	branch	mode	subdir	replace_paths
+luci-app-openclash	vernesong/OpenClash	dev	subdir	luci-app-openclash	luci/applications/luci-app-openclash
+luci-theme-aurora	eamonxg/luci-theme-aurora	master	clone	-	luci/themes/luci-theme-aurora
+luci-app-aurora-config	eamonxg/luci-app-aurora-config	master	clone	-	luci/applications/luci-app-aurora-config
+luci-theme-argon	sbwml/luci-theme-argon	openwrt-25.12	clone	-	luci/themes/luci-theme-argon,luci/applications/luci-app-argon-config
+luci-app-homeproxy	VIKINGYFY/homeproxy	main	clone	-	luci/applications/luci-app-homeproxy
+luci-app-passwall	Openwrt-Passwall/openwrt-passwall	main	subdir	luci-app-passwall	luci/applications/luci-app-passwall
+luci-app-nikki	nikkinikki-org/OpenWrt-nikki	main	clone	-	luci/applications/luci-app-nikki,packages/net/nikki
+luci-app-lucky	gdy666/luci-app-lucky	main	clone	-	luci/applications/luci-app-lucky,packages/net/lucky
+luci-app-mosdns	sbwml/luci-app-mosdns	v5	clone	-	luci/applications/luci-app-mosdns,packages/net/mosdns,packages/utils/v2dat
+luci-app-easytier	EasyTier/luci-app-easytier	main	clone	-	luci/applications/luci-app-easytier,packages/net/easytier
+luci-app-ddns-go	sirpdboy/luci-app-ddns-go	main	clone	-	luci/applications/luci-app-ddns-go,packages/net/ddns-go
+luci-app-wolplus	VIKINGYFY/packages	main	subdir	luci-app-wolplus	luci/applications/luci-app-wolplus
+luci-app-ua3f	SunBK201/UA3F	master	clone	-	-

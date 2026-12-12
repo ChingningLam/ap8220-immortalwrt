@@ -1,0 +1,13 @@
+# Local private overrides (never commit secrets or private configs)
+configs/local.config
+.env.local
+
+# Build outputs & temporary directories
+wrt/
+release-assets/
+release-notes.md
+dry-run-artifacts/
+*.log
+
+# OS metadata
+.DS_Store

@@ -1,0 +1,436 @@
+# SPDX-License-Identifier: MIT
+
+name: Build AP8220 Firmware
+
+on:
+  # 每两月自动编译一次：1/3/5/7/9/11 月 1 日 北京时间 05:00 (UTC 21:00)
+  schedule:
+    - cron: '0 21 1 */2 *'
+  # 支持手动触发，并可按需临时覆盖参数或执行 dry_run 配置校验
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '仅生成并校验 .config（上传到 Artifacts，不编译、不发布 Release）'
+        type: boolean
+        default: false
+        required: false
+      lan_ip:
+        description: '可选：临时覆盖 settings.env 中的 LAN_IP（留空则使用默认）'
+        type: string
+        default: ''
+        required: false
+      hostname:
+        description: '可选：临时覆盖 settings.env 中的 HOSTNAME（留空则使用默认）'
+        type: string
+        default: ''
+        required: false
+      extra_plugins:
+        description: '可选：临时追加插件（空格/逗号分隔，前缀 - 表示禁用）'
+        type: string
+        default: ''
+        required: false
+      force_build:
+        description: '强制编译（关闭时若上游源码与本仓库均无变更则跳过）'
+        type: boolean
+        default: true
+        required: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check Updates
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.decide.outputs.should_build }}
+      wrt_repo: ${{ steps.decide.outputs.wrt_repo }}
+      wrt_branch: ${{ steps.decide.outputs.wrt_branch }}
+      target_profile: ${{ steps.decide.outputs.target_profile }}
+      upstream_sha: ${{ steps.decide.outputs.upstream_sha }}
+      repo_sha: ${{ steps.decide.outputs.repo_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            settings.env
+          sparse-checkout-cone-mode: false
+
+      - name: Compare upstream & repo commits
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run || false }}
+          INPUT_FORCE_BUILD: ${{ inputs.force_build || false }}
+        run: |
+          set -euo pipefail
+
+          # shellcheck source=/dev/null
+          source ./settings.env
+
+          WRT_REPO="${WRT_REPO:?WRT_REPO is required in settings.env}"
+          WRT_BRANCH="${WRT_BRANCH:-main}"
+          TARGET_PROFILE="${TARGET_PROFILE:-ap8220}"
+
+          UPSTREAM_SHA="$(git ls-remote "https://github.com/${WRT_REPO}.git" "refs/heads/${WRT_BRANCH}" | awk '{print $1}')"
+          if [ -z "$UPSTREAM_SHA" ]; then
+            echo "::error::Failed to resolve HEAD commit for ${WRT_REPO}@${WRT_BRANCH}"
+            exit 1
+          fi
+          REPO_SHA="${GITHUB_SHA}"
+
+          {
+            echo "wrt_repo=${WRT_REPO}"
+            echo "wrt_branch=${WRT_BRANCH}"
+            echo "target_profile=${TARGET_PROFILE}"
+            echo "upstream_sha=${UPSTREAM_SHA}"
+            echo "repo_sha=${REPO_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && { [ "$INPUT_FORCE_BUILD" = "true" ] || [ "$INPUT_DRY_RUN" = "true" ]; }; then
+            echo "Manual dispatch (force_build=${INPUT_FORCE_BUILD}, dry_run=${INPUT_DRY_RUN}): proceeding with build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          LAST_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName // ""' 2>/dev/null || true)"
+          if [ -z "$LAST_TAG" ]; then
+            echo "No previous release found: proceeding with build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          LAST_BODY="$(gh release view "$LAST_TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' 2>/dev/null || true)"
+          if grep -Fq "upstream_sha=${UPSTREAM_SHA}" <<< "$LAST_BODY" && grep -Fq "repo_sha=${REPO_SHA}" <<< "$LAST_BODY"; then
+            echo "No changes since release ${LAST_TAG} (upstream=${UPSTREAM_SHA:0:8}, repo=${REPO_SHA:0:8}). Skipping build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Detected changes since ${LAST_TAG}: proceeding with build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build (${{ needs.check.outputs.target_profile }})
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: build-${{ needs.check.outputs.target_profile }}-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      WRT_DIR: ${{ github.workspace }}/wrt
+      CCACHE_DIR: ${{ github.workspace }}/wrt/.ccache
+      CCACHE_MAXSIZE: '2.5G'
+      CCACHE_COMPRESS: '1'
+      CCACHE_COMPRESSLEVEL: '6'
+      CCACHE_SLOPPINESS: 'time_macros,file_macro'
+      OVERRIDE_LAN_IP: ${{ inputs.lan_ip || '' }}
+      OVERRIDE_HOSTNAME: ${{ inputs.hostname || '' }}
+      OVERRIDE_ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD || '' }}
+      OVERRIDE_WIFI_2G_PASSWORD: ${{ secrets.WIFI_2G_PASSWORD || '' }}
+      OVERRIDE_WIFI_5G_PASSWORD: ${{ secrets.WIFI_5G_PASSWORD || '' }}
+      EXTRA_PLUGINS: ${{ inputs.extra_plugins || '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space & install minimal build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+
+          echo "=== Disk usage before cleanup ==="
+          df -h /
+
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af >/dev/null 2>&1 || true
+
+          echo "=== Disk usage after cleanup ==="
+          df -h /
+
+          sudo -E apt-get update -qq
+          sudo -E apt-get install -yqq --no-install-recommends \
+            autoconf automake autopoint binutils bison build-essential bzip2 \
+            ca-certificates ccache clang cmake cpio curl device-tree-compiler \
+            fakeroot file flex g++ g++-multilib gawk gcc-multilib gettext git \
+            gperf help2man intltool jq libelf-dev libfuse-dev libglib2.0-dev \
+            libgmp-dev libgnutls28-dev libltdl-dev liblzo2-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool lld llvm lz4 m4 ninja-build p7zip-full patch pkgconf \
+            python3 python3-dev python3-ply python3-pyelftools python3-setuptools \
+            qemu-utils rsync squashfs-tools subversion swig texinfo time unzip \
+            wget xsltproc xxd xz-utils zip zlib1g-dev zstd
+
+          sudo timedatectl set-timezone "Asia/Shanghai"
+
+      - name: Load build settings
+        run: |
+          set -euo pipefail
+
+          # shellcheck source=/dev/null
+          source ./settings.env
+
+          {
+            echo "WRT_REPO=${WRT_REPO}"
+            echo "WRT_BRANCH=${WRT_BRANCH:-main}"
+            echo "TARGET_PROFILE=${TARGET_PROFILE:-ap8220}"
+            echo "KEEP_RELEASES=${KEEP_RELEASES:-3}"
+            echo "BUILD_DATE=$(TZ=Asia/Shanghai date +'%Y%m%d-%H%M')"
+          } >> "$GITHUB_ENV"
+
+      - name: Clone ImmortalWrt source & filter CN mirrors
+        run: |
+          set -euo pipefail
+
+          git clone --depth=1 --single-branch --branch "$WRT_BRANCH" \
+            "https://github.com/${WRT_REPO}.git" "$WRT_DIR"
+
+          WRT_HASH="$(git -C "$WRT_DIR" rev-parse --short HEAD)"
+          UPSTREAM_SHA="$(git -C "$WRT_DIR" rev-parse HEAD)"
+          {
+            echo "WRT_HASH=${WRT_HASH}"
+            echo "UPSTREAM_SHA=${UPSTREAM_SHA}"
+          } >> "$GITHUB_ENV"
+
+          echo "Cloned ${WRT_REPO}@${WRT_BRANCH} (${UPSTREAM_SHA})"
+
+          MIRRORS_FILE="${WRT_DIR}/scripts/projectsmirrors.json"
+          if [ -f "$MIRRORS_FILE" ]; then
+            jq 'walk(if type == "array" then map(select((type == "string" and test("\\.cn/|tencent|aliyun"; "i")) | not)) else . end)' \
+              "$MIRRORS_FILE" > "${MIRRORS_FILE}.tmp"
+            mv "${MIRRORS_FILE}.tmp" "$MIRRORS_FILE"
+            echo "Filtered CN mirrors from projectsmirrors.json via jq."
+          fi
+
+      - name: Compute cache hashes
+        if: inputs.dry_run != true
+        run: |
+          set -euo pipefail
+
+          TOOLCHAIN_HASH="$(
+            {
+              find "$WRT_DIR/toolchain" "$WRT_DIR/tools" -type f 2>/dev/null
+              find "$WRT_DIR/include" -maxdepth 1 -type f -name 'toolchain*.mk' 2>/dev/null
+              [ -f "$WRT_DIR/target/linux/qualcommax/Makefile" ] && echo "$WRT_DIR/target/linux/qualcommax/Makefile"
+            } | LC_ALL=C sort | xargs -r sha256sum | sha256sum | awk '{print substr($1,1,16)}'
+          )"
+
+          DL_HASH="$(
+            {
+              find "$WRT_DIR" -maxdepth 1 -type f -name 'feeds.conf*' 2>/dev/null
+              echo "$GITHUB_WORKSPACE/packages.tsv"
+              echo "$GITHUB_WORKSPACE/plugins.txt"
+            } | LC_ALL=C sort | xargs -r sha256sum | { cat; printf '%s\n' "${EXTRA_PLUGINS:-}"; } | sha256sum | awk '{print substr($1,1,16)}'
+          )"
+
+          CFG_HASH="$(
+            {
+              find "$GITHUB_WORKSPACE/configs" -type f 2>/dev/null
+              echo "$GITHUB_WORKSPACE/plugins.txt"
+              echo "$GITHUB_WORKSPACE/settings.env"
+            } | LC_ALL=C sort | xargs -r sha256sum | { cat; printf '%s\n' "${EXTRA_PLUGINS:-}"; } | sha256sum | awk '{print substr($1,1,16)}'
+          )"
+
+          {
+            echo "TOOLCHAIN_HASH=${TOOLCHAIN_HASH}"
+            echo "DL_HASH=${DL_HASH}"
+            echo "CFG_HASH=${CFG_HASH}"
+          } >> "$GITHUB_ENV"
+
+          echo "Cache hashes: toolchain=${TOOLCHAIN_HASH}, dl=${DL_HASH}, cfg=${CFG_HASH}"
+
+      - name: Cache 1/3 - Toolchain & host tools
+        id: cache-toolchain
+        if: inputs.dry_run != true
+        uses: actions/cache@v4
+        with:
+          path: |
+            wrt/staging_dir/host
+            wrt/staging_dir/toolchain-*
+          key: toolchain-${{ env.TARGET_PROFILE }}-${{ env.WRT_BRANCH }}-${{ env.TOOLCHAIN_HASH }}
+
+      - name: Refresh toolchain stamps on exact cache hit
+        if: inputs.dry_run != true && steps.cache-toolchain.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+
+          find "$WRT_DIR/staging_dir" -maxdepth 3 -type d -name "stamp" -not -path "*target*" | while read -r STAMP_DIR; do
+            find "$STAMP_DIR" -type f -exec touch {} +
+          done
+
+          if [ -f "$WRT_DIR/staging_dir/host/.prereq-build" ]; then
+            touch "$WRT_DIR/staging_dir/host/.prereq-build"
+          fi
+
+          mkdir -p "$WRT_DIR/tmp"
+          echo "1" > "$WRT_DIR/tmp/.build"
+          echo "Toolchain cache hit: refreshed stamps to skip host/toolchain rebuild."
+
+      - name: Cache 2/3 - ccache
+        id: cache-ccache
+        if: inputs.dry_run != true
+        uses: actions/cache@v4
+        with:
+          path: wrt/.ccache
+          key: ccache-${{ env.TARGET_PROFILE }}-${{ env.WRT_BRANCH }}-${{ env.WRT_HASH }}-${{ env.CFG_HASH }}
+          restore-keys: |
+            ccache-${{ env.TARGET_PROFILE }}-${{ env.WRT_BRANCH }}-
+
+      - name: Cache 3/3 - Source downloads (dl)
+        id: cache-dl
+        if: inputs.dry_run != true
+        uses: actions/cache@v4
+        with:
+          path: wrt/dl
+          key: dl-${{ env.TARGET_PROFILE }}-${{ env.WRT_BRANCH }}-${{ env.DL_HASH }}
+          restore-keys: |
+            dl-${{ env.TARGET_PROFILE }}-${{ env.WRT_BRANCH }}-
+
+      - name: Update feeds & apply customizations
+        run: |
+          set -euo pipefail
+
+          chmod +x "$GITHUB_WORKSPACE"/scripts/*.sh "$GITHUB_WORKSPACE"/scripts/hooks.d/*.sh 2>/dev/null || true
+
+          (
+            cd "$WRT_DIR"
+            ./scripts/feeds update -a
+            ./scripts/feeds install -a
+          )
+
+          "$GITHUB_WORKSPACE/scripts/sync-packages.sh" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --wrt-dir "$WRT_DIR"
+
+          "$GITHUB_WORKSPACE/scripts/assemble-config.sh" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --wrt-dir "$WRT_DIR"
+
+          "$GITHUB_WORKSPACE/scripts/apply-defaults.sh" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --wrt-dir "$WRT_DIR"
+
+      - name: Export dry-run config artifacts
+        if: inputs.dry_run == true
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$GITHUB_WORKSPACE/dry-run-artifacts"
+          cp -f "$WRT_DIR/.config" "$GITHUB_WORKSPACE/dry-run-artifacts/config-${TARGET_PROFILE}-${BUILD_DATE}.txt"
+          (
+            cd "$WRT_DIR"
+            ./scripts/diffconfig.sh > "$GITHUB_WORKSPACE/dry-run-artifacts/diffconfig.txt"
+          )
+
+      - name: Upload dry-run artifacts
+        if: inputs.dry_run == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run-config-${{ env.TARGET_PROFILE }}-${{ env.BUILD_DATE }}
+          path: dry-run-artifacts/*
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Download package sources
+        if: inputs.dry_run != true
+        run: |
+          set -euo pipefail
+
+          cd "$WRT_DIR"
+          make download -j"$(nproc)" || make download -j"$(nproc)"
+          find dl -type f -size -1024c -print -delete
+
+      - name: Compile firmware
+        if: inputs.dry_run != true
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$CCACHE_DIR"
+          if command -v ccache >/dev/null 2>&1; then
+            ccache -M "$CCACHE_MAXSIZE"
+            ccache -z
+          fi
+
+          cd "$WRT_DIR"
+          make -j"$(nproc)" || make -j1 V=s
+
+          if command -v ccache >/dev/null 2>&1; then
+            echo "=== ccache statistics ==="
+            ccache -s || true
+          fi
+          echo "=== Disk usage after compile ==="
+          df -h /
+
+      - name: Collect firmware artifacts
+        if: inputs.dry_run != true
+        run: |
+          set -euo pipefail
+
+          "$GITHUB_WORKSPACE/scripts/collect-firmware.sh" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --wrt-dir "$WRT_DIR" \
+            --out-dir "$GITHUB_WORKSPACE/release-assets" \
+            --notes-file "$GITHUB_WORKSPACE/release-notes.md"
+
+          printf '\n<!-- build-meta: upstream_sha=%s repo_sha=%s -->\n' \
+            "$UPSTREAM_SHA" "$GITHUB_SHA" >> "$GITHUB_WORKSPACE/release-notes.md"
+
+          echo "=== Release assets to upload ==="
+          ls -lh "$GITHUB_WORKSPACE/release-assets/"
+
+          # Guard: ensure only .ubi / .bin firmware files are uploaded
+          UNEXPECTED="$(find "$GITHUB_WORKSPACE/release-assets" -maxdepth 1 -type f ! \( -name '*.ubi' -o -name '*.bin' \))"
+          if [ -n "$UNEXPECTED" ]; then
+            echo "::error::Unexpected non-firmware files in release-assets: ${UNEXPECTED}"
+            exit 1
+          fi
+
+      - name: Publish GitHub Release
+        if: inputs.dry_run != true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ap8220-${{ env.BUILD_DATE }}-${{ env.WRT_HASH }}
+          name: Aliyun AP8220 ImmortalWrt NSS (${{ env.BUILD_DATE }})
+          body_path: release-notes.md
+          files: release-assets/*
+          fail_on_unmatched_files: true
+
+      - name: Prune old releases (keep latest KEEP_RELEASES)
+        if: success() && inputs.dry_run != true
+        run: |
+          set -euo pipefail
+
+          KEEP="${KEEP_RELEASES:-3}"
+          if ! [[ "$KEEP" =~ ^[0-9]+$ ]] || [ "$KEEP" -lt 1 ]; then
+            KEEP=3
+          fi
+
+          mapfile -t OLD_TAGS < <(
+            gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
+              --jq "sort_by(.createdAt) | reverse | .[${KEEP}:] | .[].tagName"
+          )
+
+          if [ "${#OLD_TAGS[@]}" -eq 0 ]; then
+            echo "Release count within KEEP_RELEASES=${KEEP}; nothing to prune."
+            exit 0
+          fi
+
+          for TAG in "${OLD_TAGS[@]}"; do
+            [ -n "$TAG" ] || continue
+            echo "Pruning old release & tag: ${TAG}"
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done

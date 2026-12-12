@@ -1,0 +1,58 @@
+# ==============================================================================
+# DIY 插件清单（每行一个软件包名，增删改只需编辑本文件）
+# ==============================================================================
+# 使用说明：
+#   - 启用插件：直接写包名，例如 luci-app-openclash
+#   - 禁用插件：行首加 `-`，例如 -luci-app-attendedsysupgrade（强制不编译）
+#   - 注释忽略：行首加 `#`
+#   - 高级选项：也可直接写完整 Kconfig 行（CONFIG_...=y / # CONFIG_... is not set）
+#   - 第三方插件来源映射在 packages.tsv 中维护；构建时仅按需拉取本文件启用的插件。
+#   - ImmortalWrt 官方 feeds 已自带的插件（如 luci-app-tailscale-community、
+#     luci-app-upnp、luci-app-wol、luci-app-autoreboot、luci-app-adguardhome）
+#     无需在 packages.tsv 中登记，直接在此启用即可。
+# ==============================================================================
+
+# --- 代理与组网（必装） ---
+luci-app-openclash
+tailscale
+luci-app-tailscale-community
+luci-i18n-tailscale-community-zh-cn
+
+# --- LuCI 主题（Aurora 默认下拉菜单） ---
+luci-theme-aurora
+luci-app-aurora-config
+luci-i18n-aurora-config-zh-cn
+
+# --- 强制移除插件 ---
+-luci-app-attendedsysupgrade
+
+# ==============================================================================
+# 可选 DIY 插件示例（取消注释即可一键启用；第三方源码已在 packages.tsv 预登记）
+# ==============================================================================
+# --- 常用系统工具（官方 feeds 原生提供） ---
+# luci-app-upnp
+# luci-app-wol
+# luci-app-autoreboot
+
+# --- 多 AP 漫游辅助（默认仅用 802.11r/k/v；如后续需要弱信号踢除再启用 DAWN） ---
+# dawn
+# luci-app-dawn
+
+# --- 代理 / 分流 ---
+# luci-app-homeproxy
+# luci-app-passwall
+# luci-app-nikki
+# luci-app-mosdns
+# luci-app-adguardhome
+
+# --- 内网穿透 / 组网 / 端口转发 / DDNS ---
+# luci-app-lucky
+# luci-app-easytier
+# luci-app-ddns-go
+
+# --- 主题与校园网工具 ---
+# luci-theme-argon
+# luci-app-argon-config
+# luci-app-wolplus
+# ua3f
+# luci-app-ua3f
