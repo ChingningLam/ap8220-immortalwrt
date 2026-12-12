@@ -1,15 +1,25 @@
 # ==============================================================================
 # DIY 插件清单（每行一个软件包名，增删改只需编辑本文件）
 # ==============================================================================
-# 使用说明：
+# 语法说明：
 #   - 启用插件：直接写包名，例如 luci-app-openclash
 #   - 禁用插件：行首加 `-`，例如 -luci-app-attendedsysupgrade（强制不编译）
 #   - 注释忽略：行首加 `#`
-#   - 高级选项：也可直接写完整 Kconfig 行（CONFIG_...=y / # CONFIG_... is not set）
-#   - 第三方插件来源映射在 packages.tsv 中维护；构建时仅按需拉取本文件启用的插件。
-#   - ImmortalWrt 官方 feeds 已自带的插件（如 luci-app-tailscale-community、
-#     luci-app-upnp、luci-app-wol、luci-app-autoreboot、luci-app-adguardhome）
-#     无需在 packages.tsv 中登记，直接在此启用即可。
+#   - 高级选项（直接写完整 Kconfig 行，适用于非包选项或特殊编译模式）：
+#       · 编译为可安装模块（不内置进固件）：CONFIG_PACKAGE_luci-app-xxx=m
+#       · 开启内核/构建特性开关：CONFIG_KERNEL_DEBUG_FS=y 或 CONFIG_BUILD_NLS=y
+#       · 强制关闭指定配置符号：# CONFIG_PACKAGE_xxx is not set
+#         （注意：普通插件禁用直接写 -xxx 更简洁；写 Kconfig 禁用行时需顶格写且不要在前面加多余文字）
+#
+# 新增插件的 3 种常见情况：
+#   1. 官方 feeds 自带插件（如 luci-app-tailscale-community、luci-app-upnp、
+#      luci-app-wol、luci-app-autoreboot、luci-app-adguardhome、dawn、luci-app-dawn）：
+#      -> 直接在下面写包名即可，无需修改 packages.tsv。
+#   2. packages.tsv 已预登记的热门第三方插件（下方“可选 DIY 插件示例”中的条目）：
+#      -> 直接取消对应行的 `#` 注释即可，构建时会自动按需拉取，无需修改 packages.tsv。
+#   3. 全新的外部 GitHub 仓库插件（官方 feeds 和 packages.tsv 都没有）：
+#      -> 先在 packages.tsv 新增一行登记来源（包名、仓库、分支、拉取模式、冲突路径），
+#         再回到本文件写包名启用。
 # ==============================================================================
 
 # --- 代理与组网（必装） ---

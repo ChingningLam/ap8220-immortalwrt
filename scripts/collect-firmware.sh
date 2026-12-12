@@ -66,8 +66,8 @@ build_date="$(TZ='Asia/Shanghai' date '+%Y%m%d')"
 build_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S CST')"
 
 collected_files=()
-factory_seen=0
-sysupgrade_seen=0
+factory_file=""
+sysupgrade_file=""
 
 while IFS= read -r -d '' file; do
     base="$(basename "$file")"
@@ -108,18 +108,23 @@ while IFS= read -r -d '' file; do
     esac
 
     if [[ "$kind" == "factory" ]]; then
-        [[ "$factory_seen" -eq 0 ]] || continue
-        factory_seen=1
+        [[ -z "$factory_file" ]] || continue
+        dest_name="ImmortalWrt-AP8220-NSS-${build_date}-${kind}.${ext}"
+        cp -f -- "$file" "${OUT_DIR}/${dest_name}"
+        factory_file="$dest_name"
     else
-        [[ "$sysupgrade_seen" -eq 0 ]] || continue
-        sysupgrade_seen=1
+        [[ -z "$sysupgrade_file" ]] || continue
+        dest_name="ImmortalWrt-AP8220-NSS-${build_date}-${kind}.${ext}"
+        cp -f -- "$file" "${OUT_DIR}/${dest_name}"
+        sysupgrade_file="$dest_name"
     fi
 
-    dest_name="ImmortalWrt-AP8220-NSS-${build_date}-${kind}.${ext}"
-    cp -f -- "$file" "${OUT_DIR}/${dest_name}"
-    collected_files+=("$dest_name")
     log_info "Collected firmware: ${base} -> ${dest_name}"
 done < <(find "$TARGETS_DIR" -type f -print0)
+
+# Deterministic order: factory before sysupgrade
+[[ -n "$factory_file" ]] && collected_files+=("$factory_file")
+[[ -n "$sysupgrade_file" ]] && collected_files+=("$sysupgrade_file")
 
 if [[ "${#collected_files[@]}" -eq 0 ]]; then
     die "No Aliyun AP8220 factory/sysupgrade firmware files found under ${TARGETS_DIR}"
@@ -153,19 +158,19 @@ if [[ -n "$NOTES_FILE" ]]; then
     fi
     repo_short_sha="${repo_sha:0:7}"
 
-    root_pw_note="默认留空（未设置密码，首次登录请自行设置）"
+    root_pw_note="默认留空（无密码）"
     if [[ -n "${ROOT_PASSWORD:-}" ]]; then
-        root_pw_note="已通过配置/Secret 预设自定义密码"
+        root_pw_note="\`${ROOT_PASSWORD}\`"
     fi
 
-    wifi_2g_pw_note="默认开放（无密码）"
+    wifi_2g_pw_note="默认开放，无密码"
     if [[ -n "${WIFI_2G_PASSWORD:-}" ]]; then
-        wifi_2g_pw_note="已预设 WPA2 密码"
+        wifi_2g_pw_note="密码：\`${WIFI_2G_PASSWORD}\`"
     fi
 
-    wifi_5g_pw_note="默认开放（无密码）"
+    wifi_5g_pw_note="默认开放，无密码"
     if [[ -n "${WIFI_5G_PASSWORD:-}" ]]; then
-        wifi_5g_pw_note="已预设 WPA2 密码"
+        wifi_5g_pw_note="密码：\`${WIFI_5G_PASSWORD}\`"
     fi
 
     # Collect enabled LuCI/core plugin names for notes
